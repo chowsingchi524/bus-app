@@ -1,4 +1,4 @@
-const CACHE_NAME = 'hk-bus-pwa-v9';
+const CACHE_NAME = 'hk-bus-pwa-v10';
 const APP_SHELL = [
   './',
   './index.html',

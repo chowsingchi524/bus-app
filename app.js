@@ -10,15 +10,17 @@ const CO_NAMES = {
   JOINT: '九巴+城巴'
 };
 
+const MTR_LINE_ORDER = ['KTL', 'TML', 'TWL', 'ISL', 'EAL', 'TKL', 'SIL', 'TCL', 'DRL'];
+
 const MTR_LINE_META = {
   KTL: { name: '觀塘綫', color: '#00AB4E' },
   TML: { name: '屯馬綫', color: '#9A3B26' },
-  EAL: { name: '東鐵綫', color: '#53B7E8' },
   TWL: { name: '荃灣綫', color: '#E2231A' },
   ISL: { name: '港島綫', color: '#007DC5' },
+  EAL: { name: '東鐵綫', color: '#53B7E8' },
   TKL: { name: '將軍澳綫', color: '#7D499D' },
-  TCL: { name: '東涌綫', color: '#F7943E' },
   SIL: { name: '南港島綫', color: '#BAC429' },
+  TCL: { name: '東涌綫', color: '#F7943E' },
   DRL: { name: '迪士尼綫', color: '#F173AC' },
   AEL: { name: '機場快綫', color: '#00888A' }
 };
@@ -1179,7 +1181,6 @@ function initMtrUI() {
   if (!state.mtr) return;
   const { stations, routes } = state.mtr;
 
-  // 依各綫排列選項
   const lineGroups = {};
   Object.entries(routes).forEach(([key, arr]) => {
     const line = key.split('|')[0];
@@ -1190,10 +1191,15 @@ function initMtrUI() {
     });
   });
 
+  const orderedLines = [
+    ...MTR_LINE_ORDER.filter((l) => lineGroups[l]),
+    ...Object.keys(lineGroups).filter((l) => !MTR_LINE_ORDER.includes(l))
+  ];
+
   const buildOptionsHtml = (selectedCode) => {
-    return Object.entries(lineGroups).map(([line, codes]) => {
+    return orderedLines.map((line) => {
       const lName = MTR_LINE_META[line]?.name || line;
-      const opts = codes.map((c) => {
+      const opts = lineGroups[line].map((c) => {
         const s = stations[c];
         if (!s) return '';
         return `<option value="${esc(c)}" ${c === selectedCode ? 'selected' : ''}>${esc(s.tc)} (${esc(c)})</option>`;
@@ -1252,14 +1258,12 @@ function findMtrShortestPath(fromCode, toCode) {
   const { stations, routes } = state.mtr;
   if (!stations[fromCode] || !stations[toCode] || fromCode === toCode) return null;
 
-  // 建立圖表：節點為 "STATION_CODE@LINE"
   const adj = new Map();
   const addEdge = (u, v, cost, meta) => {
     if (!adj.has(u)) adj.set(u, []);
     adj.get(u).push({ to: v, cost, meta });
   };
 
-  // 同綫相鄰車站邊
   Object.entries(routes).forEach(([key, arr]) => {
     const [line, dir] = key.split('|');
     if (line === 'AEL') return;
@@ -1270,7 +1274,6 @@ function findMtrShortestPath(fromCode, toCode) {
     }
   });
 
-  // 同站轉綫邊
   Object.entries(stations).forEach(([code, s]) => {
     const urbanLines = s.lines.filter((l) => l !== 'AEL');
     for (let i = 0; i < urbanLines.length; i++) {
@@ -1282,7 +1285,6 @@ function findMtrShortestPath(fromCode, toCode) {
     }
   });
 
-  // 站內通道步行轉乘 (中環↔香港、尖沙咀↔尖東)
   const linkWalk = (c1, c2) => {
     if (!stations[c1] || !stations[c2]) return;
     stations[c1].lines.filter((l) => l !== 'AEL').forEach((l1) => {
@@ -1295,7 +1297,6 @@ function findMtrShortestPath(fromCode, toCode) {
   linkWalk('CEN', 'HOK');
   linkWalk('TST', 'ETS');
 
-  // Dijkstra
   const dist = new Map();
   const prev = new Map();
   const queue = [];
@@ -1325,7 +1326,7 @@ function findMtrShortestPath(fromCode, toCode) {
       const nd = d + edge.cost;
       if (nd < (dist.get(edge.to) ?? Infinity)) {
         dist.set(edge.to, nd);
-        prev.set(edge.to, { fromNode: node, edge });
+        prev.set(edge.to, { fromNode: node, edge: edge.meta });
         queue.push({ node: edge.to, d: nd });
       }
     }
@@ -1341,7 +1342,6 @@ function findMtrShortestPath(fromCode, toCode) {
     cur = p.fromNode;
   }
 
-  // 合併成乘車段 (Legs)
   const legs = [];
   edges.forEach((e) => {
     if (e.type === 'ride') {

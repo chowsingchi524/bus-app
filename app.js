@@ -1,6 +1,7 @@
 const KMB_BASE = 'https://data.etabus.gov.hk/v1/transport/kmb';
 const CTB_BASE = 'https://rt.data.gov.hk/v2/transport/citybus';
 const GMB_BASE = 'https://data.etagmb.gov.hk';
+const MTR_ETA_BASE = 'https://rt.data.gov.hk/v1/transport/mtr/getSchedule.php';
 
 const CO_NAMES = {
   KMB: '九巴',
@@ -8,6 +9,21 @@ const CO_NAMES = {
   GMB: '專線小巴',
   JOINT: '九巴+城巴'
 };
+
+const MTR_LINE_META = {
+  KTL: { name: '觀塘綫', color: '#00AB4E' },
+  TML: { name: '屯馬綫', color: '#9A3B26' },
+  EAL: { name: '東鐵綫', color: '#53B7E8' },
+  TWL: { name: '荃灣綫', color: '#E2231A' },
+  ISL: { name: '港島綫', color: '#007DC5' },
+  TKL: { name: '將軍澳綫', color: '#7D499D' },
+  TCL: { name: '東涌綫', color: '#F7943E' },
+  SIL: { name: '南港島綫', color: '#BAC429' },
+  DRL: { name: '迪士尼綫', color: '#F173AC' },
+  AEL: { name: '機場快綫', color: '#00888A' }
+};
+
+const MTR_QUICK_STATIONS = ['KAT', 'SUW', 'TKW', 'HOM', 'HUH', 'KOB', 'DIH'];
 
 const AREA_KEYWORDS = {
   kaitak: ['kai tak', '啟德', '啓德', '郵輪碼頭', '德朗', '啟晴', '沐安'],
@@ -42,6 +58,9 @@ const state = {
   gmbRoutes: { KLN: new Set(), NT: new Set(), HKI: new Set() },
   gmbLoaded: false,
   fares: null,
+  mtr: null,
+  mtrFrom: localStorage.getItem('hk_mtr_from') || 'KAT',
+  mtrTo: localStorage.getItem('hk_mtr_to') || 'CEN',
   activeArea: 'kaitak',
   map: null,
   pendingPin: null
@@ -163,7 +182,7 @@ async function ensureGmbStops(stopIds) {
   try { localStorage.setItem('hk_gmb_stops', JSON.stringify(state.gmbStopCache)); } catch (_) {}
 }
 
-// --- 車費配對查詢 (from fares.json) ---
+// --- 巴士車費配對查詢 (from fares.json) ---
 function textMatchScore(a, b) {
   if (!a || !b) return 0;
   const clean = (s) => s.replace(/[\s()（）\-－,，.。/]/g, '').replace(/[邨村站總循環線]/g, '');
@@ -263,7 +282,7 @@ function formatFare(fare) {
   return `$${Number(fare).toFixed(1).replace(/\.0$/, '')}`;
 }
 
-// --- 初始化路線、車站及車費資料 ---
+// --- 初始化路線、車站、車費及 MTR 資料 ---
 async function initData() {
   try {
     const cachedStops = JSON.parse(localStorage.getItem('hk_kmb_stops_v1') || 'null');
@@ -271,6 +290,13 @@ async function initData() {
 
     const tasks = [
       fetchJson('./fares.json').then((f) => { state.fares = f; }).catch(() => {}),
+      fetchJson('./mtr.json').then((m) => {
+        state.mtr = m;
+        initMtrUI();
+      }).catch(() => {
+        document.getElementById('mtrResult').innerHTML =
+          `<div class="warn-note">未找到 <code>mtr.json</code>。請先用 <code>mtr-converter.html</code> 生成並上載至 GitHub。</div>`;
+      }),
       fetchJson(`${KMB_BASE}/route/`).then((r) => { state.kmbRoutes = r.data || []; }),
       fetchJson(`${CTB_BASE}/route/ctb`).then((r) => { state.ctbRoutes = r.data || []; }),
       Promise.all([
@@ -298,7 +324,6 @@ async function initData() {
     await Promise.allSettled(tasks);
     state.kmbStopMap = new Map(state.kmbStops.map((s) => [s.s, s]));
 
-    // 補齊已收藏城巴及小巴站座標以顯示車費
     await Promise.allSettled([
       ensureCtbStops(state.favorites.map((f) => f.ctbStopId || (f.co === 'CTB' ? f.stopId : null))),
       ensureGmbStops(state.favorites.filter((f) => f.co === 'GMB').map((f) => f.stopId))
@@ -416,11 +441,13 @@ function renderEtaPills(etas) {
       return `<div class="eta-pill">${opBadge}<span class="eta-rmk">${esc(e.rmk || '未有資料')}</span></div>`;
     }
     const isDue = e.min <= 1;
-    const minLabel = isDue ? '即將到站' : `${e.min} 分鐘`;
+    const minHtml = isDue
+      ? '即將到站'
+      : `${e.min}<span class="eta-unit">min</span>`;
     return `
       <div class="eta-pill">
         ${opBadge}
-        <span class="eta-min ${isDue ? 'due' : ''}">${minLabel}</span>
+        <span class="eta-min ${isDue ? 'due' : ''}">${minHtml}</span>
         <span class="eta-time">${esc(e.clock)}</span>
         ${e.rmk ? `<span class="eta-rmk">${esc(e.rmk)}</span>` : ''}
       </div>`;
@@ -1079,8 +1106,8 @@ function displayStopList(stops, container) {
               ? '暫無班次'
               : sortedEtas.map((e) => {
                   if (e.min === null) return e.rmk || '-';
-                  return e.min <= 1 ? '即將到站' : `${e.min}分`;
-                }).join('、');
+                  return e.min <= 1 ? '即將到站' : `${e.min} min`;
+                }).join(' · ');
 
             return `
               <div style="display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-top:1px solid rgba(148,163,184,0.15);gap:6px;">
@@ -1147,6 +1174,314 @@ function initMap() {
   }
 }
 
+// --- MTR 港鐵路線搜尋 ---
+function initMtrUI() {
+  if (!state.mtr) return;
+  const { stations, routes } = state.mtr;
+
+  // 依各綫排列選項
+  const lineGroups = {};
+  Object.entries(routes).forEach(([key, arr]) => {
+    const line = key.split('|')[0];
+    if (line === 'AEL') return;
+    if (!lineGroups[line]) lineGroups[line] = [];
+    arr.forEach((code) => {
+      if (!lineGroups[line].includes(code)) lineGroups[line].push(code);
+    });
+  });
+
+  const buildOptionsHtml = (selectedCode) => {
+    return Object.entries(lineGroups).map(([line, codes]) => {
+      const lName = MTR_LINE_META[line]?.name || line;
+      const opts = codes.map((c) => {
+        const s = stations[c];
+        if (!s) return '';
+        return `<option value="${esc(c)}" ${c === selectedCode ? 'selected' : ''}>${esc(s.tc)} (${esc(c)})</option>`;
+      }).join('');
+      return `<optgroup label="${esc(lName)}">${opts}</optgroup>`;
+    }).join('');
+  };
+
+  const fromSel = document.getElementById('mtrFromSelect');
+  const toSel = document.getElementById('mtrToSelect');
+  fromSel.innerHTML = buildOptionsHtml(state.mtrFrom);
+  toSel.innerHTML = buildOptionsHtml(state.mtrTo);
+
+  const quickWrap = document.getElementById('mtrQuickFrom');
+  quickWrap.innerHTML = MTR_QUICK_STATIONS
+    .filter((c) => stations[c])
+    .map((c) => `<button class="chip ${c === state.mtrFrom ? 'active' : ''}" data-mtr-q="${esc(c)}">${esc(stations[c].tc)}</button>`)
+    .join('');
+
+  quickWrap.querySelectorAll('[data-mtr-q]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.mtrFrom = btn.dataset.mtrQ;
+      fromSel.value = state.mtrFrom;
+      localStorage.setItem('hk_mtr_from', state.mtrFrom);
+      quickWrap.querySelectorAll('.chip').forEach((x) => x.classList.toggle('active', x.dataset.mtrQ === state.mtrFrom));
+      runMtrRouteFinder();
+    });
+  });
+
+  fromSel.onchange = () => {
+    state.mtrFrom = fromSel.value;
+    localStorage.setItem('hk_mtr_from', state.mtrFrom);
+    quickWrap.querySelectorAll('.chip').forEach((x) => x.classList.toggle('active', x.dataset.mtrQ === state.mtrFrom));
+    runMtrRouteFinder();
+  };
+  toSel.onchange = () => {
+    state.mtrTo = toSel.value;
+    localStorage.setItem('hk_mtr_to', state.mtrTo);
+    runMtrRouteFinder();
+  };
+
+  document.getElementById('mtrSwapBtn').onclick = () => {
+    [state.mtrFrom, state.mtrTo] = [state.mtrTo, state.mtrFrom];
+    fromSel.value = state.mtrFrom;
+    toSel.value = state.mtrTo;
+    localStorage.setItem('hk_mtr_from', state.mtrFrom);
+    localStorage.setItem('hk_mtr_to', state.mtrTo);
+    quickWrap.querySelectorAll('.chip').forEach((x) => x.classList.toggle('active', x.dataset.mtrQ === state.mtrFrom));
+    runMtrRouteFinder();
+  };
+
+  runMtrRouteFinder();
+}
+
+function findMtrShortestPath(fromCode, toCode) {
+  const { stations, routes } = state.mtr;
+  if (!stations[fromCode] || !stations[toCode] || fromCode === toCode) return null;
+
+  // 建立圖表：節點為 "STATION_CODE@LINE"
+  const adj = new Map();
+  const addEdge = (u, v, cost, meta) => {
+    if (!adj.has(u)) adj.set(u, []);
+    adj.get(u).push({ to: v, cost, meta });
+  };
+
+  // 同綫相鄰車站邊
+  Object.entries(routes).forEach(([key, arr]) => {
+    const [line, dir] = key.split('|');
+    if (line === 'AEL') return;
+    for (let i = 0; i < arr.length - 1; i++) {
+      const a = `${arr[i]}@${line}`;
+      const b = `${arr[i + 1]}@${line}`;
+      addEdge(a, b, 2.2, { type: 'ride', line, dir, from: arr[i], to: arr[i + 1], chain: arr, idx: i });
+    }
+  });
+
+  // 同站轉綫邊
+  Object.entries(stations).forEach(([code, s]) => {
+    const urbanLines = s.lines.filter((l) => l !== 'AEL');
+    for (let i = 0; i < urbanLines.length; i++) {
+      for (let j = 0; j < urbanLines.length; j++) {
+        if (i !== j) {
+          addEdge(`${code}@${urbanLines[i]}`, `${code}@${urbanLines[j]}`, 5, { type: 'transfer', at: code });
+        }
+      }
+    }
+  });
+
+  // 站內通道步行轉乘 (中環↔香港、尖沙咀↔尖東)
+  const linkWalk = (c1, c2) => {
+    if (!stations[c1] || !stations[c2]) return;
+    stations[c1].lines.filter((l) => l !== 'AEL').forEach((l1) => {
+      stations[c2].lines.filter((l) => l !== 'AEL').forEach((l2) => {
+        addEdge(`${c1}@${l1}`, `${c2}@${l2}`, 8, { type: 'walk', from: c1, to: c2 });
+        addEdge(`${c2}@${l2}`, `${c1}@${l1}`, 8, { type: 'walk', from: c2, to: c1 });
+      });
+    });
+  };
+  linkWalk('CEN', 'HOK');
+  linkWalk('TST', 'ETS');
+
+  // Dijkstra
+  const dist = new Map();
+  const prev = new Map();
+  const queue = [];
+
+  stations[fromCode].lines.filter((l) => l !== 'AEL').forEach((l) => {
+    const startNode = `${fromCode}@${l}`;
+    dist.set(startNode, 0);
+    queue.push({ node: startNode, d: 0 });
+  });
+
+  let bestEndNode = null;
+  let bestEndDist = Infinity;
+
+  while (queue.length > 0) {
+    queue.sort((a, b) => a.d - b.d);
+    const { node, d } = queue.shift();
+    if (d > (dist.get(node) ?? Infinity)) continue;
+
+    const sta = node.split('@')[0];
+    if (sta === toCode && d < bestEndDist) {
+      bestEndDist = d;
+      bestEndNode = node;
+      break;
+    }
+
+    for (const edge of (adj.get(node) || [])) {
+      const nd = d + edge.cost;
+      if (nd < (dist.get(edge.to) ?? Infinity)) {
+        dist.set(edge.to, nd);
+        prev.set(edge.to, { fromNode: node, edge });
+        queue.push({ node: edge.to, d: nd });
+      }
+    }
+  }
+
+  if (!bestEndNode) return null;
+
+  const edges = [];
+  let cur = bestEndNode;
+  while (prev.has(cur)) {
+    const p = prev.get(cur);
+    edges.unshift(p.edge);
+    cur = p.fromNode;
+  }
+
+  // 合併成乘車段 (Legs)
+  const legs = [];
+  edges.forEach((e) => {
+    if (e.type === 'ride') {
+      const last = legs[legs.length - 1];
+      if (last && last.type === 'ride' && last.line === e.line && last.dir === e.dir) {
+        last.stops.push(e.to);
+        last.to = e.to;
+      } else {
+        const downstream = new Set(e.chain.slice(e.idx + 1));
+        legs.push({ type: 'ride', line: e.line, dir: e.dir, from: e.from, to: e.to, stops: [e.from, e.to], downstream });
+      }
+    } else if (e.type === 'walk') {
+      legs.push({ type: 'walk', from: e.from, to: e.to });
+    }
+  });
+
+  return { legs, estMinutes: Math.max(2, Math.round(bestEndDist)) };
+}
+
+async function fetchMtrLegEta(leg) {
+  const res = await fetchJson(`${MTR_ETA_BASE}?line=${leg.line}&sta=${leg.from}&lang=TC`);
+  const payload = res.data?.[`${leg.line}-${leg.from}`];
+  if (!payload) return [];
+
+  const up = payload.UP || [];
+  const down = payload.DOWN || [];
+  let trains = [...up, ...down].filter((t) => t.valid === 'Y' && leg.downstream.has(t.dest));
+  if (trains.length === 0) {
+    trains = leg.dir.startsWith('UT') ? up : down;
+  }
+  return trains.slice(0, 3).map((t) => ({
+    min: parseInt(t.ttnt, 10),
+    plat: t.plat,
+    dest: state.mtr.stations[t.dest]?.tc || t.dest
+  }));
+}
+
+async function runMtrRouteFinder() {
+  const out = document.getElementById('mtrResult');
+  if (!state.mtr) return;
+
+  if (state.mtrFrom === state.mtrTo) {
+    out.innerHTML = `<div class="empty-state">起點同終點相同，請選擇唔同車站。</div>`;
+    return;
+  }
+
+  const path = findMtrShortestPath(state.mtrFrom, state.mtrTo);
+  if (!path) {
+    out.innerHTML = `<div class="empty-state">暫時找不到路線，請選擇其他車站。</div>`;
+    return;
+  }
+
+  const { stations, fares } = state.mtr;
+  const fId = stations[state.mtrFrom].id;
+  const tId = stations[state.mtrTo].id;
+  const farePair = fares[`${fId}>${tId}`];
+  const octFare = farePair ? formatFare(farePair[0]) : '--';
+  const sglFare = farePair && farePair[1] !== null ? formatFare(farePair[1]) : '--';
+
+  const rideLegs = path.legs.filter((l) => l.type === 'ride');
+  const totalStops = rideLegs.reduce((sum, l) => sum + (l.stops.length - 1), 0);
+  const transfers = Math.max(0, rideLegs.length - 1);
+
+  out.innerHTML = `
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <div class="stop-title">${esc(stations[state.mtrFrom].tc)} → ${esc(stations[state.mtrTo].tc)}</div>
+          <div class="dest-text">成人八達通 ${octFare} · 單程票 ${sglFare}</div>
+        </div>
+        <span class="fare-pill">${octFare}</span>
+      </div>
+      <div class="mtr-summary-grid">
+        <div>
+          <div class="mtr-stat-val">約 ${path.estMinutes} 分鐘</div>
+          <div class="mtr-stat-lbl">預計車程</div>
+        </div>
+        <div>
+          <div class="mtr-stat-val">${totalStops} 個站</div>
+          <div class="mtr-stat-lbl">途經站數</div>
+        </div>
+        <div>
+          <div class="mtr-stat-val">${transfers === 0 ? '直達' : `轉車 ${transfers} 次`}</div>
+          <div class="mtr-stat-lbl">轉乘次數</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      ${path.legs.map((leg, idx) => {
+        if (leg.type === 'walk') {
+          return `
+            <div class="mtr-leg" style="border-color:#94a3b8;">
+              <div class="stop-title">🚶 站內通道步行轉乘</div>
+              <div class="dest-text">${esc(stations[leg.from].tc)}站 → ${esc(stations[leg.to].tc)}站</div>
+            </div>`;
+        }
+        const meta = MTR_LINE_META[leg.line] || { name: leg.line, color: '#38bdf8' };
+        const stopNames = leg.stops.map((c) => stations[c]?.tc || c).join(' → ');
+        return `
+          <div class="mtr-leg" style="border-color:${meta.color};">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <span class="mtr-line-badge" style="background:${meta.color};">${esc(meta.name)}</span>
+              <strong>${esc(stations[leg.from].tc)} → ${esc(stations[leg.to].tc)}</strong>
+              <span class="dest-text">(${leg.stops.length - 1} 個站)</span>
+            </div>
+            <div class="mtr-stops-mini">${esc(stopNames)}</div>
+            <div class="eta-holder" id="mtr-leg-eta-${idx}">
+              <div class="eta-row"><span class="dest-text">載入下班車時間…</span></div>
+            </div>
+          </div>`;
+      }).join('')}
+    </div>
+  `;
+
+  await Promise.allSettled(path.legs.map(async (leg, idx) => {
+    if (leg.type !== 'ride') return;
+    const box = document.getElementById(`mtr-leg-eta-${idx}`);
+    if (!box) return;
+    try {
+      const trains = await fetchMtrLegEta(leg);
+      if (trains.length === 0) {
+        box.innerHTML = `<div class="eta-row"><span class="dest-text">暫無實時列車資料</span></div>`;
+        return;
+      }
+      box.innerHTML = `<div class="eta-row">${trains.map((t) => {
+        const isDue = Number.isNaN(t.min) || t.min <= 1;
+        const minHtml = isDue ? '即將到站' : `${t.min}<span class="eta-unit">min</span>`;
+        return `
+          <div class="eta-pill">
+            <span class="eta-min ${isDue ? 'due' : ''}">${minHtml}</span>
+            <span class="eta-time">${esc(t.plat)}號月台 · 往${esc(t.dest)}</span>
+          </div>`;
+      }).join('')}</div>`;
+    } catch {
+      box.innerHTML = `<div class="eta-row"><span class="dest-text">未能取得港鐵實時資料</span></div>`;
+    }
+  }));
+}
+
 // --- 頁面導航及按鈕事件 ---
 document.querySelectorAll('.nav-btn').forEach((btn) => {
   btn.addEventListener('click', () => {
@@ -1158,6 +1493,7 @@ document.querySelectorAll('.nav-btn').forEach((btn) => {
 
     if (tab === 'home') renderFavorites();
     if (tab === 'area') renderAreaStops();
+    if (tab === 'mtr' && state.mtr) runMtrRouteFinder();
     if (tab === 'traffic') {
       initMap();
       setTimeout(() => state.map && state.map.invalidateSize(), 150);
@@ -1238,6 +1574,9 @@ document.getElementById('refreshBtn').addEventListener('click', () => {
   if (document.getElementById('tab-area').classList.contains('active')) {
     renderAreaStops();
   }
+  if (document.getElementById('tab-mtr').classList.contains('active') && state.mtr) {
+    runMtrRouteFinder();
+  }
 });
 
 setInterval(() => {
@@ -1263,4 +1602,4 @@ if ('serviceWorker' in navigator) {
 
 renderSearchHistoryChips();
 renderFavorites();
-initData();initData();
+initData();
